@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-نگهبان هوشمند پرتفوی مفید — سپر اول: محافظ سهامِ در صف خرید و عرضه‌های اولیه (نسخه ۲.۳ — آستانه شناور صف + تفکیک اوج پیوسته)
+نگهبان هوشمند پرتفوی مفید — سپر اول: محافظ سهامِ در صف خرید و عرضه‌های اولیه (نسخه ۲.۴ — اصلاح حراج پیش‌گشایش + مهار لایه ۲ با نرخ سوزش فعال)
 ========================================================================================================================
 ویژگی‌های کلیدی نسخه ۲.۲:
 ۱) استقلال ۱۰۰٪ از پروژه سرخطی و شکارچی:
@@ -60,7 +60,9 @@ IGNORED_SYMBOL_KEYWORDS = ("آوند", "اوند", "حامی", "کاردان")
 
 # بازه‌های زمانی پایش (به وقت رسمی تهران IRST - UTC+03:30)
 PREMARKET_START_TIME_STR = "08:45:00"        # شروع رصد پیش‌گشایش برای سهام دارای صف خرید روزهای قبل
-PREMARKET_SETTLE_TIME_STR = "08:46:30"       # زمان شکل‌گیری اولیه صف پیش‌گشایش
+PREMARKET_CANCEL_MONITOR_START_STR = "08:52:00"  # شروع پایش پشیمانی پرشتاب خریداران در پیش‌گشایش
+PREMARKET_SETTLE_TIME_STR = "08:55:00"       # پنجره نهایی تأیید نبود صف در پیش‌گشایش (۵ دقیقه پایانی حراج بازگشایی)
+PREMARKET_FAILSAFE_CONFIRM_SEC = 5.0         # ۵ ثانیه تأیید مداوم نبود صف خالص در پیش‌گشایش (بجای ۲ ثانیه)
 CONTINUOUS_START_TIME_STR = "09:00:00"       # شروع معاملات پیوسته بازار
 CONTINUOUS_SAFE_GRACE_TIME_STR = "09:00:06"  # ۶ ثانیه تنفس حراج بازگشایی رأس ۰۹:۰۰ برای تثبیت تابلوی پیوسته
 MARKET_CLOSE_TIME_STR = "12:30:00"           # پایان بازار
@@ -78,7 +80,9 @@ PREMARKET_CANCEL_BURST_10S_PCT = 20.0        # و سرعت حذف سفارش د�
 
 # پارامترهای ماتریس ۵ لایه‌ای در بازار پیوسته (09:00:00 تا 12:30:00) — بدون وابستگی به ارزش ریالی ثابت صف:
 # لایه ۲: فرسایش واقعی صف با معاملات سنگین (Real Queue Erosion)
-LAYER2_EROSION_DROP_FROM_PEAK_PCT = 70.0     # کاهش حداقل ۷۰٪ از اوج صف خرید معتبر روز (باقی‌مانده <= ۳۰٪ اوج)
+LAYER2_EROSION_DROP_FROM_PEAK_PCT = 75.0     # کاهش حداقل ۷۵٪ از اوج صف خرید معتبر روز (باقی‌مانده <= ۲۵٪ اوج)
+LAYER2_CRITICAL_DROP_FROM_PEAK_PCT = 85.0    # آستانه بحرانی کاهش ۸۵٪ از اوج صف خرید (خروج حتی در صورت کند شدن نرخ سوزش)
+LAYER2_MAX_ACTIVE_WIPEOUT_SEC = 90.0         # حداکثر زمان تخمینی تا اتمام صف برای فعال شدن لایه ۲ هنگام سوزش فعال
 LAYER2_MIN_REAL_TRADED_RATIO = 0.50          # حداقل ۵۰٪ از کاهش صف از لحظه اوج باید با معاملات واقعی خورده شده باشد
 LAYER2_USER_QTY_SAFETY_MULTIPLE = 15.0       # ضریب ایمنی نسبت به تعداد سهام خودِ کاربر در پرتفوی
 
@@ -662,7 +666,7 @@ class GuardianTeeLogger:
             self.log_file = open(log_path, "a", encoding="utf-8")
             now_ir = get_tehran_now().strftime("%Y-%m-%d %H:%M:%S")
             self.log_file.write(
-                f"\n{'='*84}\n=== شروع نشست نگهبان پرتفوی (سپر اول - نسخه ۲.۳ - حالت صوری) در تاریخ: {now_ir} (IRST) ===\n{'='*84}\n"
+                f"\n{'='*84}\n=== شروع نشست نگهبان پرتفوی (سپر اول - نسخه ۲.۴ - حالت صوری) در تاریخ: {now_ir} (IRST) ===\n{'='*84}\n"
             )
             self.log_file.flush()
         except Exception:
@@ -1801,13 +1805,25 @@ class BuyQueueShieldTracker:
                     else:
                         item["bestBuyPrice"] = 0
                         item["bestBuyQuantity"] = 0
+                    high_p_ref = int(
+                        item.get("highAllowedPrice")
+                        or self.portfolio_map.get(isin_k, {}).get("high_allowed_price_rials")
+                        or 0
+                    )
                     if s_sh:
                         s_sh.sort(key=lambda x: int(x.get("price") or 0))
                         item["bestSellPrice"] = int(s_sh[0].get("price") or 0)
                         item["bestSellQuantity"] = int(s_sh[0].get("volume") or 0)
+                        if high_p_ref > 0:
+                            item["_competingSellTotal"] = sum(
+                                int(x.get("volume") or 0)
+                                for x in s_sh
+                                if 0 < int(x.get("price") or 0) <= high_p_ref
+                            )
                     else:
                         item["bestSellPrice"] = 0
                         item["bestSellQuantity"] = 0
+                        item["_competingSellTotal"] = 0
                 except Exception:
                     pass
         except Exception:
@@ -1973,9 +1989,22 @@ class BuyQueueShieldTracker:
                 tr["halt_logged_flag"] = False
                 tr["queue_lost_since_ts"] = None
 
-        competing_sell_q = best_sell_q if (0 < best_sell_p <= high_p and best_sell_q > 0) else 0
+        raw_competing_sell_q = best_sell_q if (0 < best_sell_p <= high_p and best_sell_q > 0) else 0
+        sheet_competing_sell_q = snap.get("_competingSellTotal")
+        competing_sell_q = (
+            max(raw_competing_sell_q, int(sheet_competing_sell_q))
+            if sheet_competing_sell_q is not None
+            else raw_competing_sell_q
+        )
         net_ceiling_buy_q = max(0, best_buy_q - competing_sell_q) if best_buy_p == high_p else 0
-        has_sub_ceiling_seller = (0 < best_sell_p < high_p and best_sell_q > 0)
+        # در حراج پیش‌گشایش (۰۸:۴۵ تا ۰۹:۰۰) سفارش‌ها تا رأس ۰۹:۰۰ مچ نمی‌شوند و فروشنده زیر سقف (مثلاً ۵۰ سهم روی کف)
+        # صف خرید میلیونی را باطل نمی‌کند؛ ملاک حراج پیش‌گشایش صرفاً خالص تقاضای سقف و نسبت تسلط خرید بر کل عرضه است.
+        # در بازار پیوسته نیز فروشنده زیر سقف فقط زمانی صف را باطل می‌کند که سفارش خرید سقف از بین رفته باشد یا حجم عرضه معنادار باشد.
+        has_sub_ceiling_seller = (
+            is_in_continuous_window
+            and (0 < best_sell_p < high_p and best_sell_q > 0)
+            and (best_buy_p < high_p or best_sell_q >= max(tr["user_qty"], int(best_buy_q * 0.05)))
+        )
 
         # تشخیص یکپارچه و بدون پرش آستانه برای قفل بودن صف خرید در سقف (فروشنده خارج از دامنه best_sell_p > high_p هرگز صف را باطل نمی‌کند)
         is_locked_buy_queue = (
@@ -2020,64 +2049,71 @@ class BuyQueueShieldTracker:
             if not tr["is_prior_buy_queue_streak"]:
                 return None
 
-            if now_str >= PREMARKET_SETTLE_TIME_STR:
-                pm_peak = tr["premarket_peak_queue_vol"]
+            pm_peak = tr["premarket_peak_queue_vol"]
+            pm_min_real_q = int(tr.get("min_real_queue_vol") or max(tr["user_qty"] * 5, 1))
 
-                if not is_locked_buy_queue or best_buy_p < high_p:
-                    if tr["queue_lost_since_ts"] is None:
-                        tr["queue_lost_since_ts"] = now_ts
-                    elif (now_ts - tr["queue_lost_since_ts"]) >= LAYER5_STREAK_FAILSAFE_CONFIRM_SEC:
-                        target_order_p = best_buy_p if (best_buy_p > 0 and best_buy_p < high_p) else high_p
+            # ۱) حالت پشتیبان نبود صف خالص در ۵ دقیقه پایانی حراج پیش‌گشایش (از 08:55:00 به بعد با ۵ ثانیه تأیید مداوم)
+            if now_str >= PREMARKET_SETTLE_TIME_STR and (not is_locked_buy_queue or best_buy_p < high_p):
+                if tr["queue_lost_since_ts"] is None:
+                    tr["queue_lost_since_ts"] = now_ts
+                elif (now_ts - tr["queue_lost_since_ts"]) >= PREMARKET_FAILSAFE_CONFIRM_SEC:
+                    target_order_p = best_buy_p if (best_buy_p > 0 and best_buy_p < high_p) else high_p
+                    return self._trigger_simulated_exit(
+                        isin=isin,
+                        tr=tr,
+                        sample=sample,
+                        trigger_layer="PREMARKET_NO_QUEUE_FAILSAFE",
+                        signal_phase="PRE_MARKET_0845_0900",
+                        order_price=target_order_p,
+                        drop_pct=100.0 if pm_peak > 0 else 0.0,
+                        real_traded_ratio=0.0,
+                        burn_rate=0.0,
+                        est_wipeout=0.0,
+                        cancel_10s_pct=100.0,
+                        cancel_vel_pct=0.0,
+                        reason_fa=(
+                            f"ریزش/عدم تشکیل صف خرید خالص در دقایق پایانی پیش‌گشایش (ساعت {now_ms_str}) روی سهم دارای {tr['consec_bq_days']} روز صف خرید بدون ریزش "
+                            f"(خرید سقف: {best_buy_q:,} در برابر کل عرضه تا سقف: {competing_sell_q:,} | خالص تقاضا: {net_ceiling_buy_q:,})؛ "
+                            f"فروش صوری فوری در پیش‌گشایش ({target_order_p:,} ریال)"
+                        ),
+                    )
+            else:
+                tr["queue_lost_since_ts"] = None
+                # ۲) پشیمانی پرشتاب خریداران در پیش‌گشایش (از 08:52:00 به بعد، منوط به ورود خالص صف باقی‌مانده به منطقه خطر نقدشوندگی)
+                if now_str >= PREMARKET_CANCEL_MONITOR_START_STR and is_locked_buy_queue and pm_peak > 0:
+                    pm_drop_pct = ((pm_peak - net_ceiling_buy_q) / float(pm_peak)) * 100.0
+                    s_10s = self._get_sample_ago(hist, now_ts, 10.0)
+                    drop_10s_pct = (
+                        ((s_10s["buy_q"] - net_ceiling_buy_q) / float(pm_peak)) * 100.0
+                        if (s_10s and s_10s["buy_q"] > net_ceiling_buy_q)
+                        else 0.0
+                    )
+                    pm_remaining_in_danger = net_ceiling_buy_q <= max(
+                        int(pm_min_real_q * 1.5),
+                        int(competing_sell_q * 5),
+                        tr["user_qty"] * 10,
+                    )
+                    if pm_drop_pct >= PREMARKET_PANIC_DROP_PCT and pm_remaining_in_danger and (
+                        drop_10s_pct >= PREMARKET_CANCEL_BURST_10S_PCT or net_ceiling_buy_q <= tr["user_qty"] * 5
+                    ):
                         return self._trigger_simulated_exit(
                             isin=isin,
                             tr=tr,
                             sample=sample,
-                            trigger_layer="PREMARKET_NO_QUEUE_FAILSAFE",
+                            trigger_layer="PREMARKET_RAPID_CANCEL_PANIC",
                             signal_phase="PRE_MARKET_0845_0900",
-                            order_price=target_order_p,
-                            drop_pct=100.0 if pm_peak > 0 else 0.0,
+                            order_price=high_p,
+                            drop_pct=pm_drop_pct,
                             real_traded_ratio=0.0,
                             burn_rate=0.0,
                             est_wipeout=0.0,
-                            cancel_10s_pct=100.0,
-                            cancel_vel_pct=0.0,
+                            cancel_10s_pct=drop_10s_pct,
+                            cancel_vel_pct=drop_10s_pct / 10.0,
                             reason_fa=(
-                                f"ریزش/عدم تشکیل صف خرید در پیش‌گشایش (ساعت {now_ms_str}) روی سهم دارای {tr['consec_bq_days']} روز صف خرید بدون ریزش "
-                                f"(خرید سقف: {best_buy_q:,} در برابر فروش: {competing_sell_q:,})؛ "
-                                f"فروش صوری فوری در پیش‌گشایش ({target_order_p:,} ریال)"
+                                f"پشیمانی شدید خریداران در پیش‌گشایش ({now_ms_str}): حذف {pm_drop_pct:.1f}% از اوج صف پیش‌گشایش "
+                                f"({drop_10s_pct:.1f}% در ۱۰ ثانیه اخیر | صف خالص باقی‌مانده: {net_ceiling_buy_q:,} سهم) -> ثبت فروش صوری در سقف ({high_p:,} ریال)"
                             ),
                         )
-                else:
-                    tr["queue_lost_since_ts"] = None
-                    if pm_peak > 0:
-                        pm_drop_pct = ((pm_peak - net_ceiling_buy_q) / float(pm_peak)) * 100.0
-                        s_10s = self._get_sample_ago(hist, now_ts, 10.0)
-                        drop_10s_pct = (
-                            ((s_10s["buy_q"] - net_ceiling_buy_q) / float(pm_peak)) * 100.0
-                            if (s_10s and s_10s["buy_q"] > net_ceiling_buy_q)
-                            else 0.0
-                        )
-                        if pm_drop_pct >= PREMARKET_PANIC_DROP_PCT and (
-                            drop_10s_pct >= PREMARKET_CANCEL_BURST_10S_PCT or net_ceiling_buy_q <= tr["user_qty"] * 5
-                        ):
-                            return self._trigger_simulated_exit(
-                                isin=isin,
-                                tr=tr,
-                                sample=sample,
-                                trigger_layer="PREMARKET_RAPID_CANCEL_PANIC",
-                                signal_phase="PRE_MARKET_0845_0900",
-                                order_price=high_p,
-                                drop_pct=pm_drop_pct,
-                                real_traded_ratio=0.0,
-                                burn_rate=0.0,
-                                est_wipeout=0.0,
-                                cancel_10s_pct=drop_10s_pct,
-                                cancel_vel_pct=drop_10s_pct / 10.0,
-                                reason_fa=(
-                                    f"پشیمانی شدید خریداران در پیش‌گشایش ({now_ms_str}): حذف {pm_drop_pct:.1f}% از اوج صف پیش‌گشایش "
-                                    f"({drop_10s_pct:.1f}% در ۱۰ ثانیه اخیر) -> ثبت فروش صوری در سقف ({high_p:,} ریال)"
-                                ),
-                            )
             return None
 
         # بخش ب: پایش بازار پیوسته (09:00:00 تا 12:30:00) — ماتریس ۵ لایه‌ای با اوج مستقل پیوسته و آستانه شناور هر سهم
@@ -2185,16 +2221,31 @@ class BuyQueueShieldTracker:
 
         # بررسی لایه‌های ۲، ۳ و ۴ زمانی که سهم هنوز در صف خرید سقف قرار دارد
         if is_locked_buy_queue and tr["seen_buy_queue_today"] and peak_q > 0:
-            near_user_liquidity_danger = curr_ceil_q <= max(
+            strictly_shrinking_3s = (s_3s is not None) and (curr_ceil_q < s_3s["buy_q"])
+            queue_in_liquidity_danger = curr_ceil_q <= max(
                 int(tr["user_qty"] * LAYER2_USER_QTY_SAFETY_MULTIPLE),
-                int(peak_q * (1.0 - LAYER2_EROSION_DROP_FROM_PEAK_PCT / 100.0)),
+                int(min_real_q_vol * 1.5),
+            )
+            active_erosion_threat = (
+                traded_5s > 0
+                and strictly_shrinking_3s
+                and (est_sec_to_wipeout <= LAYER2_MAX_ACTIVE_WIPEOUT_SEC or queue_in_liquidity_danger)
+            )
+            critical_deep_erosion = (
+                drop_from_peak_pct >= LAYER2_CRITICAL_DROP_FROM_PEAK_PCT
+                and queue_in_liquidity_danger
+                and slope_3s_negative
             )
             if (
                 drop_from_peak_pct >= LAYER2_EROSION_DROP_FROM_PEAK_PCT
                 and real_traded_ratio_since_peak >= LAYER2_MIN_REAL_TRADED_RATIO
-                and near_user_liquidity_danger
-                and slope_3s_negative
+                and (active_erosion_threat or critical_deep_erosion)
             ):
+                l2_mode_fa = (
+                    f"سوزش فعال {int(burn_rate_per_sec):,} سهم/ثانیه (اتمام تخمینی: {est_sec_to_wipeout:.0f}s)"
+                    if active_erosion_threat
+                    else f"فرسایش بحرانی زیر آستانه نقدشوندگی ({curr_ceil_q:,} <= {int(min_real_q_vol * 1.5):,})"
+                )
                 return self._trigger_simulated_exit(
                     isin=isin,
                     tr=tr,
@@ -2210,7 +2261,8 @@ class BuyQueueShieldTracker:
                     cancel_vel_pct=cancel_vel_recent_pct_s,
                     reason_fa=(
                         f"فرسایش واقعی صف خرید (لایه ۲): ریزش {drop_from_peak_pct:.1f}% از اوج صف "
-                        f"با {real_traded_ratio_since_peak*100:.1f}% معامله واقعی؛ فروش صوری در سقف ({high_p:,} ریال) پیش از اتمام صف"
+                        f"با {real_traded_ratio_since_peak*100:.1f}% معامله واقعی ({l2_mode_fa})؛ "
+                        f"فروش صوری در سقف ({high_p:,} ریال) پیش از اتمام صف"
                     ),
                 )
 
@@ -2406,10 +2458,10 @@ class BuyQueueShieldTracker:
             "re_locked_buy_queue": False,
             "re_lock_time": "",
             "re_lock_candidate_since_ts": None,
-            "min_price_after_exit": sample["last_p"] or order_price,
-            "max_price_after_exit": sample["last_p"] or order_price,
-            "last_price_1230": sample["last_p"] or order_price,
-            "close_price_1230": sample["close_p"] or order_price,
+            "min_price_after_exit": order_price if signal_phase == "PRE_MARKET_0845_0900" else (sample["last_p"] or order_price),
+            "max_price_after_exit": order_price if signal_phase == "PRE_MARKET_0845_0900" else (sample["last_p"] or order_price),
+            "last_price_1230": order_price if signal_phase == "PRE_MARKET_0845_0900" else (sample["last_p"] or order_price),
+            "close_price_1230": order_price if signal_phase == "PRE_MARKET_0845_0900" else (sample["close_p"] or order_price),
             "saved_profit_vs_1230_rials": 0,
             "saved_profit_vs_1230_tomans": 0,
             "saved_profit_vs_1230_pct": 0.0,
@@ -2489,27 +2541,35 @@ class BuyQueueShieldTracker:
                             f"{sig_rec['verified_exit_price_rials']:,} ریال ({sig_rec['fill_verification_status']}) ثبت نهایی شد."
                         )
 
-        curr_mark_p = sample["buy_p"] if sample["buy_p"] > 0 else sample["last_p"]
-        if curr_mark_p > 0:
-            if curr_mark_p < int(sig_rec.get("min_price_after_exit") or curr_mark_p):
-                sig_rec["min_price_after_exit"] = curr_mark_p
-            if curr_mark_p > int(sig_rec.get("max_price_after_exit") or curr_mark_p):
-                sig_rec["max_price_after_exit"] = curr_mark_p
-            sig_rec["last_price_1230"] = curr_mark_p
-        if sample["close_p"] > 0:
-            sig_rec["close_price_1230"] = sample["close_p"]
+        now_hms_post = now_ms_str[:8]
+        # ثبت کف/سقف قیمتی پس از خروج و سود محافظت‌شده صرفاً از شروع بازار پیوسته (۰۹:۰۰) به بعد (جلوگیری از آلوده شدن با قیمت پایانی دیروز)
+        if now_hms_post >= CONTINUOUS_START_TIME_STR:
+            curr_mark_p = sample["buy_p"] if sample["buy_p"] > 0 else sample["last_p"]
+            if curr_mark_p > 0:
+                if curr_mark_p < int(sig_rec.get("min_price_after_exit") or curr_mark_p):
+                    sig_rec["min_price_after_exit"] = curr_mark_p
+                if curr_mark_p > int(sig_rec.get("max_price_after_exit") or curr_mark_p):
+                    sig_rec["max_price_after_exit"] = curr_mark_p
+                sig_rec["last_price_1230"] = curr_mark_p
+            if sample["close_p"] > 0:
+                sig_rec["close_price_1230"] = sample["close_p"]
 
-        ver_exit_p = int(sig_rec.get("verified_exit_price_rials") or sig_rec["order_price_rials"])
-        user_qty = int(sig_rec["user_quantity"])
-        saved_rials = int(round((ver_exit_p - curr_mark_p) * user_qty * (1.0 - tr["sell_comm_rate"])))
-        saved_pct = ((ver_exit_p - curr_mark_p) / float(ver_exit_p)) * 100.0 if ver_exit_p > 0 else 0.0
-        sig_rec["saved_profit_vs_1230_rials"] = saved_rials
-        sig_rec["saved_profit_vs_1230_tomans"] = round(saved_rials / 10.0)
-        sig_rec["saved_profit_vs_1230_pct"] = round(saved_pct, 2)
+            ver_exit_p = int(sig_rec.get("verified_exit_price_rials") or sig_rec["order_price_rials"])
+            user_qty = int(sig_rec["user_quantity"])
+            if curr_mark_p > 0:
+                saved_rials = int(round((ver_exit_p - curr_mark_p) * user_qty * (1.0 - tr["sell_comm_rate"])))
+                saved_pct = ((ver_exit_p - curr_mark_p) / float(ver_exit_p)) * 100.0 if ver_exit_p > 0 else 0.0
+                sig_rec["saved_profit_vs_1230_rials"] = saved_rials
+                sig_rec["saved_profit_vs_1230_tomans"] = round(saved_rials / 10.0)
+                sig_rec["saved_profit_vs_1230_pct"] = round(saved_pct, 2)
 
-        if not sig_rec.get("re_locked_buy_queue") and elapsed_since_sig >= 15.0:
+        if not sig_rec.get("re_locked_buy_queue") and elapsed_since_sig >= 15.0 and now_hms_post >= CONTINUOUS_START_TIME_STR:
             prev_peak = max(1, int(sig_rec.get("peak_buy_queue_vol") or 1))
-            if is_locked_buy_queue and sample["buy_q"] >= int(prev_peak * RELOCK_MIN_RATIO_OF_PREV_PEAK):
+            min_relock_q = min(
+                int(prev_peak * RELOCK_MIN_RATIO_OF_PREV_PEAK),
+                max(int(tr.get("min_real_queue_vol") or 1), int(tr["user_qty"] * 10)),
+            )
+            if is_locked_buy_queue and sample["buy_q"] >= max(1, min_relock_q):
                 if sig_rec.get("re_lock_candidate_since_ts") is None:
                     sig_rec["re_lock_candidate_since_ts"] = now_ts
                 elif (now_ts - float(sig_rec["re_lock_candidate_since_ts"])) >= RELOCK_SUSTAIN_SECONDS:
@@ -2674,7 +2734,8 @@ def print_periodic_and_final_summary(shield_tracker, sim_state, title_prefix="گ
                 f" [فروخته‌شده در حالت صوری] {tr['name']} ({isin}) | لایه شلیک: {sig['trigger_layer']} در ساعت {sig['signal_time']}\n"
                 f"     - قیمت فروش تأییدشده: {sig['verified_exit_price_rials']:,} ریال ({sig['fill_verification_status']}) | سود خالص قفل‌شده: {sig['net_realized_profit_tomans']:+,} تومان ({sig['net_realized_profit_pct']:+.2f}%)\n"
                 f"     - قیمت فعلی/پایان بازار: {sig['last_price_1230']:,} ریال (کف پس از فروش: {sig['min_price_after_exit']:,}) | سود محافظت‌شده از ریزش: {sig['saved_profit_vs_1230_tomans']:+,} تومان ({sig['saved_profit_vs_1230_pct']:+.2f}%)\n"
-                f"     - وضعیت قفل مجدد صف خرید پس از فروش: {'بله (در ساعت ' + sig['re_lock_time'] + ')' if sig['re_locked_buy_queue'] else 'خیر (خروج موفق در قله)'}"
+                f"     - وضعیت قفل مجدد صف خرید پس از فروش: "
+                f"{'بله (در ساعت ' + sig['re_lock_time'] + ')' if sig['re_locked_buy_queue'] else ('خیر (خروج موفق در قله)' if int(sig.get('saved_profit_vs_1230_rials') or 0) > 0 else 'خیر (ولی نماد در سقف مجاز باقی ماند — بدون سود محافظت‌شده)')}"
             )
         else:
             if tr.get("is_halted_or_closed"):
@@ -2720,7 +2781,7 @@ def main():
             return
 
         print(
-            f"[+] سپر اول نگهبان پرتفوی (نسخه ۲.۳ — آستانه شناور صف خرید + تفکیک اوج پیوسته از پیش‌گشایش + محافظ ضدگلیچ صف | "
+            f"[+] سپر اول نگهبان پرتفوی (نسخه ۲.۴ — اصلاح حراج پیش‌گشایش + مهار لایه ۲ با نرخ سوزش فعال + گزارش دقیق پس‌خروج | "
             f"لاگ روزانه: {GDRIVE_LOGS_SUBFOLDER_NAME}/{GUARDIAN_LOG_FILENAME} | حالت ۱۰۰٪ صوری)"
         )
         tok_ok, tok_msg = ensure_valid_token()
