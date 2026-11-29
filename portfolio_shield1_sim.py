@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-نگهبان هوشمند پرتفوی مفید — سپر اول: محافظ سهامِ در صف خرید و عرضه‌های اولیه (نسخه ۲.۴ — اصلاح حراج پیش‌گشایش + مهار لایه ۲ با نرخ سوزش فعال)
+نگهبان هوشمند پرتفوی مفید — سپر اول: محافظ سهامِ در صف خرید و عرضه‌های اولیه (نسخه ۲.۶ — پایش و لاگ‌گیری فروش هم‌قیمت صف خرید در پیش‌گشایش + محافظ ۵ دقیقه طلایی)
 ========================================================================================================================
 ویژگی‌های کلیدی نسخه ۲.۲:
 ۱) استقلال ۱۰۰٪ از پروژه سرخطی و شکارچی:
@@ -60,9 +60,13 @@ IGNORED_SYMBOL_KEYWORDS = ("آوند", "اوند", "حامی", "کاردان")
 
 # بازه‌های زمانی پایش (به وقت رسمی تهران IRST - UTC+03:30)
 PREMARKET_START_TIME_STR = "08:45:00"        # شروع رصد پیش‌گشایش برای سهام دارای صف خرید روزهای قبل
-PREMARKET_CANCEL_MONITOR_START_STR = "08:52:00"  # شروع پایش پشیمانی پرشتاب خریداران در پیش‌گشایش
-PREMARKET_SETTLE_TIME_STR = "08:55:00"       # پنجره نهایی تأیید نبود صف در پیش‌گشایش (۵ دقیقه پایانی حراج بازگشایی)
-PREMARKET_FAILSAFE_CONFIRM_SEC = 5.0         # ۵ ثانیه تأیید مداوم نبود صف خالص در پیش‌گشایش (بجای ۲ ثانیه)
+PREMARKET_CANCEL_MONITOR_START_STR = "08:51:00"  # شروع پایش پشیمانی پرشتاب خریداران در پیش‌گشایش
+PREMARKET_SETTLE_TIME_STR = "08:53:30"       # پنجره تأیید نبود صف خالص پیش از قفل شدن حذف/ویرایش سفارش (۰۸:۵۵)
+PREMARKET_FAILSAFE_CONFIRM_SEC = 4.0         # ۴ ثانیه تأیید مداوم نبود صف خالص (تا ۰۸:۵۳:۳۴ قفل می‌شود)
+PREMARKET_ORDER_LOCK_CUTOFF_STR = "08:54:30" # مرز ایمن توقف ثبت سفارش پیش‌گشایش (۳۰ ثانیه حاشیه امنیت پیش از ۰۸:۵۵:۰۰ برای جلوگیری از حبس سفارش)
+PREMARKET_SELL_AT_QUEUE_LOG_RATIO_PCT = 5.0      # حداقل نسبت فروش هم‌قیمت صف خرید به کل صف خرید (۵٪) برای ثبت هشدار پایش در لاگ
+PREMARKET_SELL_AT_QUEUE_LOG_GROWTH_15S_PCT = 2.0 # یا حداقل جهش ۱۵ ثانیه‌ای فروش هم‌قیمت صف معادل ۲٪ حجم صف خرید
+PREMARKET_SELL_AT_QUEUE_LOG_COOLDOWN_SEC = 15.0  # حداقل فاصله زمانی چاپ هشدار پایش برای هر نماد (جلوگیری از شلوغی لاگ)
 CONTINUOUS_START_TIME_STR = "09:00:00"       # شروع معاملات پیوسته بازار
 CONTINUOUS_SAFE_GRACE_TIME_STR = "09:00:06"  # ۶ ثانیه تنفس حراج بازگشایی رأس ۰۹:۰۰ برای تثبیت تابلوی پیوسته
 MARKET_CLOSE_TIME_STR = "12:30:00"           # پایان بازار
@@ -666,7 +670,7 @@ class GuardianTeeLogger:
             self.log_file = open(log_path, "a", encoding="utf-8")
             now_ir = get_tehran_now().strftime("%Y-%m-%d %H:%M:%S")
             self.log_file.write(
-                f"\n{'='*84}\n=== شروع نشست نگهبان پرتفوی (سپر اول - نسخه ۲.۴ - حالت صوری) در تاریخ: {now_ir} (IRST) ===\n{'='*84}\n"
+                f"\n{'='*84}\n=== شروع نشست نگهبان پرتفوی (سپر اول - نسخه ۲.۶ - حالت صوری) در تاریخ: {now_ir} (IRST) ===\n{'='*84}\n"
             )
             self.log_file.flush()
         except Exception:
@@ -1710,6 +1714,25 @@ class BuyQueueShieldTracker:
                 "streak_ret_pct": float(info["streak_cumulative_return_pct"]),
                 "premarket_peak_queue_vol": 0,
                 "premarket_peak_time": "",
+                # تله‌متری فاز ۱: پایش فروش دقیقاً هم‌قیمت صف خرید در پیش‌گشایش (۰۸:۴۵ تا ۰۹:۰۰ — فقط رصد و لاگ، بدون شلیک مستقل)
+                "pm_last_queue_price": 0,
+                "pm_last_buy_q": 0,
+                "pm_last_sell_at_q_vol": 0,
+                "pm_last_sell_at_q_cnt": 0,
+                "pm_last_sell_to_buy_pct": 0.0,
+                "pm_last_sell_growth_15s_vol": 0,
+                "pm_last_sell_growth_15s_pct": 0.0,
+                "pm_pre_cutoff_peak_sell_at_q_vol": 0,
+                "pm_pre_cutoff_peak_sell_to_buy_pct": 0.0,
+                "pm_pre_cutoff_peak_sell_time": "",
+                "pm_peak_sell_at_q_vol": 0,
+                "pm_peak_sell_at_q_cnt": 0,
+                "pm_peak_sell_to_buy_pct": 0.0,
+                "pm_peak_sell_time": "",
+                "pm_max_sell_growth_15s_vol": 0,
+                "pm_max_sell_growth_15s_pct": 0.0,
+                "pm_sell_last_log_ts": 0.0,
+                "pm_sell_last_logged_ratio_pct": 0.0,
                 "min_real_queue_vol": int(info.get("min_real_queue_vol") or max(int(info["quantity"]) * 5, 1)),
                 "min_real_queue_val_tomans": int(info.get("min_real_queue_val_tomans") or 0),
                 "min_real_queue_basis": str(info.get("min_real_queue_basis") or "شناور"),
@@ -1810,6 +1833,8 @@ class BuyQueueShieldTracker:
                         or self.portfolio_map.get(isin_k, {}).get("high_allowed_price_rials")
                         or 0
                     )
+                    queue_p_now = int(item.get("bestBuyPrice") or 0)
+                    item["_sellAtBuyQueuePrice"] = queue_p_now
                     if s_sh:
                         s_sh.sort(key=lambda x: int(x.get("price") or 0))
                         item["bestSellPrice"] = int(s_sh[0].get("price") or 0)
@@ -1820,10 +1845,22 @@ class BuyQueueShieldTracker:
                                 for x in s_sh
                                 if 0 < int(x.get("price") or 0) <= high_p_ref
                             )
+                        if queue_p_now > 0:
+                            same_p_sells = [x for x in s_sh if int(x.get("price") or 0) == queue_p_now]
+                            item["_sellAtBuyQueueVol"] = sum(int(x.get("volume") or 0) for x in same_p_sells)
+                            item["_sellAtBuyQueueCount"] = sum(
+                                int(x.get("count") or x.get("number") or x.get("orderCount") or 1)
+                                for x in same_p_sells
+                            )
+                        else:
+                            item["_sellAtBuyQueueVol"] = 0
+                            item["_sellAtBuyQueueCount"] = 0
                     else:
                         item["bestSellPrice"] = 0
                         item["bestSellQuantity"] = 0
                         item["_competingSellTotal"] = 0
+                        item["_sellAtBuyQueueVol"] = 0
+                        item["_sellAtBuyQueueCount"] = 0
                 except Exception:
                     pass
         except Exception:
@@ -2017,6 +2054,21 @@ class BuyQueueShieldTracker:
             )
         )
 
+        # استخراج حجم و تعداد سفارش‌های فروش دقیقاً هم‌قیمت صف خرید (best_buy_p)
+        if best_buy_p > 0 and best_buy_q > 0:
+            if snap.get("_sellAtBuyQueueVol") is not None and int(snap.get("_sellAtBuyQueuePrice") or 0) == best_buy_p:
+                sell_at_q_vol = int(snap.get("_sellAtBuyQueueVol") or 0)
+                sell_at_q_cnt = int(snap.get("_sellAtBuyQueueCount") or 0)
+            elif best_sell_p == best_buy_p and best_sell_q > 0:
+                sell_at_q_vol = best_sell_q
+                sell_at_q_cnt = 1
+            else:
+                sell_at_q_vol = 0
+                sell_at_q_cnt = 0
+        else:
+            sell_at_q_vol = 0
+            sell_at_q_cnt = 0
+
         sample = {
             "ts": now_ts,
             "time_str": now_ms_str,
@@ -2025,6 +2077,8 @@ class BuyQueueShieldTracker:
             "buy_p": best_buy_p,
             "sell_q": best_sell_q,
             "sell_p": best_sell_p,
+            "sell_at_queue_vol": sell_at_q_vol,
+            "sell_at_queue_cnt": sell_at_q_cnt,
             "last_p": last_p,
             "close_p": close_p,
             "traded_vol": traded_vol,
@@ -2046,13 +2100,98 @@ class BuyQueueShieldTracker:
                 tr["premarket_peak_queue_vol"] = net_ceiling_buy_q
                 tr["premarket_peak_time"] = now_ms_str
 
+            # تله‌متری فاز ۱: پایش و ثبت سفارش‌های فروش دقیقاً هم‌قیمت صف خرید (در کل بازه 08:45 تا 09:00، بدون شلیک مستقل)
+            if best_buy_p > 0 and best_buy_q > 0:
+                sell_to_buy_pct = (sell_at_q_vol / float(best_buy_q)) * 100.0
+                s_15s = self._get_sample_ago(hist, now_ts, 15.0)
+                if s_15s is not None and (5.0 <= (now_ts - s_15s["ts"]) <= 25.0) and int(s_15s.get("buy_p") or 0) == best_buy_p:
+                    sell_g15_vol = sell_at_q_vol - int(s_15s.get("sell_at_queue_vol") or 0)
+                    sell_g15_pct = (sell_g15_vol / float(best_buy_q)) * 100.0
+                else:
+                    sell_g15_vol = 0
+                    sell_g15_pct = 0.0
+
+                tr["pm_last_queue_price"] = best_buy_p
+                tr["pm_last_buy_q"] = best_buy_q
+                tr["pm_last_sell_at_q_vol"] = sell_at_q_vol
+                tr["pm_last_sell_at_q_cnt"] = sell_at_q_cnt
+                tr["pm_last_sell_to_buy_pct"] = round(sell_to_buy_pct, 2)
+                tr["pm_last_sell_growth_15s_vol"] = sell_g15_vol
+                tr["pm_last_sell_growth_15s_pct"] = round(sell_g15_pct, 2)
+
+                if sell_at_q_vol > tr["pm_peak_sell_at_q_vol"]:
+                    tr["pm_peak_sell_at_q_vol"] = sell_at_q_vol
+                    tr["pm_peak_sell_at_q_cnt"] = sell_at_q_cnt
+                    tr["pm_peak_sell_time"] = now_ms_str
+                if sell_to_buy_pct > tr["pm_peak_sell_to_buy_pct"]:
+                    tr["pm_peak_sell_to_buy_pct"] = round(sell_to_buy_pct, 2)
+                if sell_g15_vol > tr["pm_max_sell_growth_15s_vol"]:
+                    tr["pm_max_sell_growth_15s_vol"] = sell_g15_vol
+                if sell_g15_pct > tr["pm_max_sell_growth_15s_pct"]:
+                    tr["pm_max_sell_growth_15s_pct"] = round(sell_g15_pct, 2)
+
+                if now_str < PREMARKET_ORDER_LOCK_CUTOFF_STR:
+                    if sell_at_q_vol > tr["pm_pre_cutoff_peak_sell_at_q_vol"]:
+                        tr["pm_pre_cutoff_peak_sell_at_q_vol"] = sell_at_q_vol
+                        tr["pm_pre_cutoff_peak_sell_time"] = now_ms_str
+                    if sell_to_buy_pct > tr["pm_pre_cutoff_peak_sell_to_buy_pct"]:
+                        tr["pm_pre_cutoff_peak_sell_to_buy_pct"] = round(sell_to_buy_pct, 2)
+
+                if tr["is_prior_buy_queue_streak"] or sell_at_q_vol > 0:
+                    self.sim_state.setdefault("premarket_sell_telemetry_today", {})[isin] = {
+                        "symbol_name": tr["name"],
+                        "is_prior_buy_queue_streak": tr["is_prior_buy_queue_streak"],
+                        "queue_price_rials": best_buy_p,
+                        "last_buy_queue_vol": best_buy_q,
+                        "last_sell_at_queue_vol": sell_at_q_vol,
+                        "last_sell_at_queue_cnt": sell_at_q_cnt,
+                        "last_sell_to_buy_pct": round(sell_to_buy_pct, 2),
+                        "pre_cutoff_peak_sell_vol": tr["pm_pre_cutoff_peak_sell_at_q_vol"],
+                        "pre_cutoff_peak_sell_to_buy_pct": tr["pm_pre_cutoff_peak_sell_to_buy_pct"],
+                        "pre_cutoff_peak_sell_time": tr["pm_pre_cutoff_peak_sell_time"],
+                        "full_pm_peak_sell_vol": tr["pm_peak_sell_at_q_vol"],
+                        "full_pm_peak_sell_cnt": tr["pm_peak_sell_at_q_cnt"],
+                        "full_pm_peak_sell_to_buy_pct": tr["pm_peak_sell_to_buy_pct"],
+                        "full_pm_peak_sell_time": tr["pm_peak_sell_time"],
+                        "max_sell_growth_15s_vol": tr["pm_max_sell_growth_15s_vol"],
+                        "max_sell_growth_15s_pct": tr["pm_max_sell_growth_15s_pct"],
+                        "updated_at": now_ms_str,
+                    }
+
+                if (
+                    tr["is_prior_buy_queue_streak"]
+                    and sell_at_q_vol > 0
+                    and (
+                        sell_to_buy_pct >= PREMARKET_SELL_AT_QUEUE_LOG_RATIO_PCT
+                        or sell_g15_pct >= PREMARKET_SELL_AT_QUEUE_LOG_GROWTH_15S_PCT
+                    )
+                ):
+                    cooldown_ok = (now_ts - float(tr["pm_sell_last_log_ts"])) >= PREMARKET_SELL_AT_QUEUE_LOG_COOLDOWN_SEC
+                    ratio_jump_ok = sell_to_buy_pct >= (float(tr["pm_sell_last_logged_ratio_pct"]) + 5.0)
+                    if cooldown_ok or ratio_jump_ok:
+                        tr["pm_sell_last_log_ts"] = now_ts
+                        tr["pm_sell_last_logged_ratio_pct"] = sell_to_buy_pct
+                        win_lbl = "بازه قفل 08:55-09:00" if now_str >= PREMARKET_ORDER_LOCK_CUTOFF_STR else "پیش از مرز 08:54:30"
+                        print(
+                            f"  [📊 پایش فروش هم‌قیمت صف خرید | {win_lbl}] {tr['name']} ({isin}) @ {now_ms_str} | "
+                            f"قیمت صف: {best_buy_p:,} ریال | فروش هم‌قیمت: {sell_at_q_vol:,} سهم ({sell_at_q_cnt} سفارش) "
+                            f"در برابر صف خرید {best_buy_q:,} سهم (نسبت: {sell_to_buy_pct:.2f}% | رشد ۱۵ث: {sell_g15_vol:+,} سهم / {sell_g15_pct:+.2f}%)"
+                        )
+
             if not tr["is_prior_buy_queue_streak"]:
                 return None
 
             pm_peak = tr["premarket_peak_queue_vol"]
             pm_min_real_q = int(tr.get("min_real_queue_vol") or max(tr["user_qty"] * 5, 1))
 
-            # ۱) حالت پشتیبان نبود صف خالص در ۵ دقیقه پایانی حراج پیش‌گشایش (از 08:55:00 به بعد با ۵ ثانیه تأیید مداوم)
+            # قانون بورس: از 08:55:00 تا 09:00:00 امکان حذف یا ویرایش سفارش وجود ندارد!
+            # بنابراین پس از 08:54:30 (۳۰ ثانیه حاشیه امنیت قبل از قفل سفارش‌ها) هیچ سفارش فروشی در پیش‌گشایش ثبت نمی‌شود
+            # تا سرمایه کاربر بدون امکان ویرایش در حراج بازگشایی قفل نشود؛ در صورت ریزش صف، خروج در رأس 09:00 انجام می‌شود.
+            if now_str >= PREMARKET_ORDER_LOCK_CUTOFF_STR:
+                tr["queue_lost_since_ts"] = None
+                return None
+
+            # ۱) حالت پشتیبان نبود صف خالص پیش از قفل شدن سفارش‌ها (08:53:30 تا 08:54:30 با ۴ ثانیه تأیید مداوم)
             if now_str >= PREMARKET_SETTLE_TIME_STR and (not is_locked_buy_queue or best_buy_p < high_p):
                 if tr["queue_lost_since_ts"] is None:
                     tr["queue_lost_since_ts"] = now_ts
@@ -2072,14 +2211,14 @@ class BuyQueueShieldTracker:
                         cancel_10s_pct=100.0,
                         cancel_vel_pct=0.0,
                         reason_fa=(
-                            f"ریزش/عدم تشکیل صف خرید خالص در دقایق پایانی پیش‌گشایش (ساعت {now_ms_str}) روی سهم دارای {tr['consec_bq_days']} روز صف خرید بدون ریزش "
+                            f"ریزش/عدم تشکیل صف خرید خالص پیش از قفل شدن سفارش‌ها (ساعت {now_ms_str} — قبل از 08:54:30) روی سهم دارای {tr['consec_bq_days']} روز صف خرید "
                             f"(خرید سقف: {best_buy_q:,} در برابر کل عرضه تا سقف: {competing_sell_q:,} | خالص تقاضا: {net_ceiling_buy_q:,})؛ "
-                            f"فروش صوری فوری در پیش‌گشایش ({target_order_p:,} ریال)"
+                            f"ثبت فروش پیش از 08:55 ({target_order_p:,} ریال)"
                         ),
                     )
             else:
                 tr["queue_lost_since_ts"] = None
-                # ۲) پشیمانی پرشتاب خریداران در پیش‌گشایش (از 08:52:00 به بعد، منوط به ورود خالص صف باقی‌مانده به منطقه خطر نقدشوندگی)
+                # ۲) پشیمانی پرشتاب خریداران در پیش‌گشایش (08:51:00 تا 08:54:30 — قبل از ممنوعیت حذف سفارش در 08:55)
                 if now_str >= PREMARKET_CANCEL_MONITOR_START_STR and is_locked_buy_queue and pm_peak > 0:
                     pm_drop_pct = ((pm_peak - net_ceiling_buy_q) / float(pm_peak)) * 100.0
                     s_10s = self._get_sample_ago(hist, now_ts, 10.0)
@@ -2110,8 +2249,8 @@ class BuyQueueShieldTracker:
                             cancel_10s_pct=drop_10s_pct,
                             cancel_vel_pct=drop_10s_pct / 10.0,
                             reason_fa=(
-                                f"پشیمانی شدید خریداران در پیش‌گشایش ({now_ms_str}): حذف {pm_drop_pct:.1f}% از اوج صف پیش‌گشایش "
-                                f"({drop_10s_pct:.1f}% در ۱۰ ثانیه اخیر | صف خالص باقی‌مانده: {net_ceiling_buy_q:,} سهم) -> ثبت فروش صوری در سقف ({high_p:,} ریال)"
+                                f"پشیمانی شدید خریداران پیش از 08:55 ({now_ms_str}): حذف {pm_drop_pct:.1f}% از اوج صف پیش‌گشایش "
+                                f"({drop_10s_pct:.1f}% در ۱۰ ثانیه اخیر | صف خالص باقی‌مانده: {net_ceiling_buy_q:,} سهم) -> ثبت فروش در سقف ({high_p:,} ریال)"
                             ),
                         )
             return None
@@ -2465,7 +2604,11 @@ class BuyQueueShieldTracker:
             "saved_profit_vs_1230_rials": 0,
             "saved_profit_vs_1230_tomans": 0,
             "saved_profit_vs_1230_pct": 0.0,
-            "notes": reason_fa,
+            "notes": (
+                f"{reason_fa} | پایش فروش هم‌قیمت صف پیش‌گشایش: اوج {tr['pm_peak_sell_at_q_vol']:,} سهم ({tr['pm_peak_sell_to_buy_pct']:.2f}% صف، قبل از 08:54:30: {tr['pm_pre_cutoff_peak_sell_to_buy_pct']:.2f}%)"
+                if int(tr.get("pm_peak_sell_at_q_vol") or 0) > 0
+                else reason_fa
+            ),
         }
 
         self.sim_state.setdefault("today_signals_by_isin", {})[isin] = sig_record
@@ -2617,6 +2760,8 @@ def load_guardian_state():
         "account_username": MOFID_USERNAME,
         "today_signals_by_isin": {},
         "historical_signals": [],
+        "premarket_sell_telemetry_today": {},
+        "historical_premarket_sell_telemetry": [],
     }
     if os.path.exists(GUARDIAN_STATE_JSON):
         try:
@@ -2647,6 +2792,12 @@ def load_guardian_state():
                         hist.append(s_val)
                     data["historical_signals"] = hist[-200:]
                     data["today_signals_by_isin"] = {}
+                    old_pm_tel = data.get("premarket_sell_telemetry_today") or {}
+                    if old_pm_tel:
+                        hist_pm = data.get("historical_premarket_sell_telemetry") or []
+                        hist_pm.append({"date": data.get("last_run_date"), "symbols": old_pm_tel})
+                        data["historical_premarket_sell_telemetry"] = hist_pm[-30:]
+                    data["premarket_sell_telemetry_today"] = {}
                     data["last_run_date"] = today_str
                 data["account_username"] = MOFID_USERNAME
                 return data
@@ -2745,12 +2896,54 @@ def print_periodic_and_final_summary(shield_tracker, sim_state, title_prefix="گ
             else:
                 status_tag = "بدون صف خرید"
             kind_lbl = f"صف خرید بدون ریزش ({tr['consec_bq_days']} روز)" if tr["is_prior_buy_queue_streak"] else "عادی"
+            pm_sell_line = ""
+            if int(tr.get("pm_peak_sell_at_q_vol") or 0) > 0:
+                pm_sell_line = (
+                    f"\n     - پایش فروش هم‌قیمت صف در پیش‌گشایش: اوج کل {tr['pm_peak_sell_at_q_vol']:,} سهم ({tr['pm_peak_sell_at_q_cnt']} سفارش | "
+                    f"{tr['pm_peak_sell_to_buy_pct']:.2f}% صف در {tr['pm_peak_sell_time']}) | "
+                    f"اوج پیش از 08:54:30: {tr['pm_pre_cutoff_peak_sell_at_q_vol']:,} سهم ({tr['pm_pre_cutoff_peak_sell_to_buy_pct']:.2f}%) | "
+                    f"بیشترین رشد ۱۵ث: +{tr['pm_max_sell_growth_15s_vol']:,} سهم ({tr['pm_max_sell_growth_15s_pct']:+.2f}%)"
+                )
             print(
                 f" [در حال نگه‌داری و رصد] {tr['name']} ({isin}) | نوع: {kind_lbl} | وضعیت: {status_tag}\n"
                 f"     - صف خرید فعلی: {curr_q:,} سهم | اوج صف امروز: {peak_q:,} سهم (افت از اوج: {drop_pct:.1f}%) | حذف‌های صوری نادیده‌گرفته‌شده: {tr['fake_cancel_ignored_count']} مورد"
+                f"{pm_sell_line}"
             )
     print("=" * 92)
 
+
+
+def print_premarket_sell_at_queue_report(shield_tracker, now_str, title_tag="مرز قفل سفارش‌ها (۰۸:۵۴:۳۰)"):
+    """چاپ گزارش خلاصه وضعیت فروش‌های دقیقاً هم‌قیمت صف خرید برای سهام صف‌دار در پیش‌گشایش"""
+    streak_items = [
+        (isin, tr)
+        for isin, tr in shield_tracker.trackers.items()
+        if tr.get("is_prior_buy_queue_streak") or int(tr.get("pm_peak_sell_at_q_vol") or 0) > 0
+    ]
+    if not streak_items:
+        return
+    streak_items.sort(key=lambda kv: (kv[1].get("pm_peak_sell_to_buy_pct", 0.0), kv[1].get("consec_bq_days", 0)), reverse=True)
+    print(
+        f"\n{'='*92}\n"
+        f"=== گزارش پایش فروش‌های دقیقاً هم‌قیمت صف خرید در پیش‌گشایش ({title_tag} | ساعت {now_str} IRST) ===\n"
+        f"{'='*92}"
+    )
+    for isin, tr in streak_items:
+        q_p = int(tr.get("pm_last_queue_price") or 0)
+        b_q = int(tr.get("pm_last_buy_q") or 0)
+        s_v = int(tr.get("pm_last_sell_at_q_vol") or 0)
+        s_c = int(tr.get("pm_last_sell_at_q_cnt") or 0)
+        s_r = float(tr.get("pm_last_sell_to_buy_pct") or 0.0)
+        pk_v = int(tr.get("pm_peak_sell_at_q_vol") or 0)
+        pk_r = float(tr.get("pm_peak_sell_to_buy_pct") or 0.0)
+        g15_v = int(tr.get("pm_max_sell_growth_15s_vol") or 0)
+        g15_p = float(tr.get("pm_max_sell_growth_15s_pct") or 0.0)
+        print(
+            f" - {tr['name']} ({isin}) | قیمت صف: {q_p:,} ریال | صف خرید: {b_q:,} | "
+            f"فروش هم‌قیمت فعلی: {s_v:,} سهم ({s_c} سفارش | {s_r:.2f}%) | "
+            f"اوج فروش هم‌قیمت: {pk_v:,} ({pk_r:.2f}%) | بیشترین رشد ۱۵ث: +{g15_v:,} ({g15_p:+.2f}%)"
+        )
+    print("=" * 92)
 
 def main():
     sim_state = None
@@ -2781,7 +2974,7 @@ def main():
             return
 
         print(
-            f"[+] سپر اول نگهبان پرتفوی (نسخه ۲.۴ — اصلاح حراج پیش‌گشایش + مهار لایه ۲ با نرخ سوزش فعال + گزارش دقیق پس‌خروج | "
+            f"[+] سپر اول نگهبان پرتفوی (نسخه ۲.۶ — پایش فروش هم‌قیمت صف خرید در پیش‌گشایش + محافظ ۰۸:۵۴:۳۰ تا ۰۹:۰۰ + مهار لایه ۲ | "
             f"لاگ روزانه: {GDRIVE_LOGS_SUBFOLDER_NAME}/{GUARDIAN_LOG_FILENAME} | حالت ۱۰۰٪ صوری)"
         )
         tok_ok, tok_msg = ensure_valid_token()
@@ -2845,6 +3038,7 @@ def main():
         last_status_ts = time.time()
         last_gdrive_sync_ts = time.time()
         last_token_check_ts = time.time()
+        pm_cutoff_report_printed = False
 
         while True:
             loop_t0 = time.time()
@@ -2893,6 +3087,11 @@ def main():
                                 shield_tracker.process_snapshot_and_evaluate(isin_k, item, now_eval)
             except Exception:
                 pass
+
+            if (not pm_cutoff_report_printed) and (PREMARKET_ORDER_LOCK_CUTOFF_STR <= now_str < CONTINUOUS_START_TIME_STR):
+                pm_cutoff_report_printed = True
+                print_premarket_sell_at_queue_report(shield_tracker, now_str, title_tag="مرز قفل سفارش‌ها (۰۸:۵۴:۳۰)")
+                save_guardian_state(sim_state)
 
             if time.time() - last_status_ts >= 300.0:
                 print_periodic_and_final_summary(shield_tracker, sim_state)
