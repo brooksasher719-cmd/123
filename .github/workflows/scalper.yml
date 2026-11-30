@@ -30,4 +30,4 @@ jobs:
           MOFID_USERNAME: ${{ secrets.MOFID_USERNAME }}
           MOFID_PASSWORD: ${{ secrets.MOFID_PASSWORD }}
           FORCE_RUN_ON_WEEKEND: '1'
-        run: python sell_queue_scalper_sim.py
+        run: python scalper_launcher.py
