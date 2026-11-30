@@ -30,4 +30,4 @@ jobs:
           MOFID_USERNAME: ${{ secrets.MOFID_USERNAME }}
           MOFID_PASSWORD: ${{ secrets.MOFID_PASSWORD }}
           FORCE_RUN_ON_WEEKEND: '1'
-        run: python portfolio_shield1_sim.py
+        run: python guardian_launcher.py
