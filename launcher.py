@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-لانچر هوشمند، فوق‌سریع و ۱۰۰٪ ثابت سرخطی مفید (launcher.py — نسخه ۴: تنظیمات جداگانه sarkhati_config.json + بدون کش Temp)
-------------------------------------------------------------------------------------------------------------------------
+لانچر هوشمند، فوق‌سریع و تک‌نسخه‌ای سرخطی مفید (launcher.py — نسخه ۵: یکپارچه sarkhati.py برای PC و موبایل + sarkhati_config.json + بدون کش Temp)
+-------------------------------------------------------------------------------------------------------------------------------------------
 ویژگی‌ها:
-۱) کشف ۱۰۰٪ زنده فایل‌ها صرفاً از پوشه فعال sarkhati بدون هیچ کش شناسه یا کد در پوشه Temp (روی PC و موبایل).
-۲) بارگذاری جداگانه تنظیمات روزانه (لیست نمادها، نام کاربری و رمز عبور) از فایل sarkhati_config.json بدون نیاز به
-   هیچ‌گونه دستکاری در فایل اصلی sarkhati.py یا sarkhati_mobile.py.
+۱) تک‌نسخه‌ای کامل: روی تمام دستگاه‌ها (ویندوز، لینوکس/گیت‌هاب، Termux و Pydroid 3) جدیدترین نسخه واحد «sarkhati.py» را اجرا می‌کند.
+۲) کشف ۱۰۰٪ زنده فایل‌ها صرفاً از پوشه فعال sarkhati بدون هیچ کش شناسه یا کد در پوشه Temp (روی PC و موبایل).
+۳) بارگذاری جداگانه تنظیمات روزانه (لیست نمادها، نام کاربری و رمز عبور) از فایل sarkhati_config.json بدون نیاز به دستکاری کد اصلی.
    - اگر نسخه محلی sarkhati_config.json کنار لانچر جدیدتر از گوگل درایو باشد، نسخه جدیدتر اعمال و همزمان به درایو ارسال می‌شود.
-۳) تضمین بارگذاری اجباری و زنده ml_model_state.json از گوگل درایو با تلاش مجدد اختصاصی.
-۴) پاک‌سازی خودکار تمام فایل‌های کش منسوخ Temp در بدو شروع روی تمام دستگاه‌ها (ویندوز و موبایل).
+۴) تضمین بارگذاری اجباری و زنده sarkhati.py و ml_model_state.json از گوگل درایو با تلاش مجدد اختصاصی.
+۵) پاک‌سازی خودکار تمام فایل‌های کش منسوخ Temp در بدو شروع روی تمام دستگاه‌ها.
 """
 
 import base64
@@ -30,6 +30,8 @@ GDRIVE_FOLDER_ID = ""
 DEFAULT_GDRIVE_CLIENT_ID = ""
 DEFAULT_GDRIVE_CLIENT_SECRET = ""
 DEFAULT_GDRIVE_REFRESH_TOKEN = ""
+
+UNIFIED_SCRIPT_FILENAME = "sarkhati.py"
 
 
 def _normalize_digits(text):
@@ -72,7 +74,7 @@ def _cleanup_all_legacy_temp_caches():
 
 
 def detect_execution_platform():
-    """تشخیص دقیق محیط اجرا (Termux در برابر Pydroid 3 در برابر کامپیوتر ویندوز)"""
+    """تشخیص دقیق محیط اجرا (Termux، Pydroid 3، اندروید، ویندوز یا لینوکس) با فایل هدف واحد sarkhati.py"""
     env_keys = set(os.environ.keys())
     prefix = os.environ.get("PREFIX", "").lower()
     plat_str = platform.platform().lower()
@@ -87,7 +89,7 @@ def detect_execution_platform():
         or "com.termux" in home_str
     )
     if is_termux:
-        return "MOBILE", "sarkhati_mobile.py", "موبایل اندروید (Termux)"
+        return "MOBILE", UNIFIED_SCRIPT_FILENAME, "موبایل اندروید (Termux)"
 
     is_pydroid = (
         "pydroid" in exe_str
@@ -96,7 +98,7 @@ def detect_execution_platform():
         or "ru.iiec.pydroid" in home_str
     )
     if is_pydroid:
-        return "MOBILE", "sarkhati_mobile.py", "موبایل اندروید (Pydroid 3)"
+        return "MOBILE", UNIFIED_SCRIPT_FILENAME, "موبایل اندروید (Pydroid 3)"
 
     is_mobile = (
         "ANDROID_ROOT" in env_keys
@@ -104,13 +106,13 @@ def detect_execution_platform():
         or "android" in plat_str
     )
     if is_mobile:
-        return "MOBILE", "sarkhati_mobile.py", "موبایل اندروید"
+        return "MOBILE", UNIFIED_SCRIPT_FILENAME, "موبایل اندروید"
 
     if sys.platform == "emscripten" or "emscripten" in plat_str or "_pyodide" in sys.modules:
-        return "EMSCRIPTEN", "sarkhati_mobile.py", "موبایل (Acode / Pyodide WebAssembly - فاقد سوکت شبکه مستقیم)"
+        return "EMSCRIPTEN", UNIFIED_SCRIPT_FILENAME, "موبایل (Acode / Pyodide WebAssembly - فاقد سوکت شبکه مستقیم)"
     if sys.platform == "win32":
-        return "PC", "sarkhati.py", "ویندوز (PC)"
-    return "PC", "sarkhati.py", f"کامپیوتر ({platform.system()})"
+        return "PC", UNIFIED_SCRIPT_FILENAME, "ویندوز (PC)"
+    return "PC", UNIFIED_SCRIPT_FILENAME, f"کامپیوتر ({platform.system()})"
 
 
 def prompt_target_time():
@@ -127,7 +129,7 @@ def prompt_target_time():
             return f"{int(h):02d}:{int(m):02d}:{int(s):02d}"
 
     print("=" * 72)
-    print(" لانچر هوشمند ابری سرخطی مفید (تنظیمات جداگانه sarkhati_config.json - بدون کش Temp)")
+    print(" لانچر هوشمند ابری سرخطی مفید (نسخه ۵ — تک‌نسخه‌ای sarkhati.py | بدون کش Temp)")
     print("=" * 72)
     try:
         user_in = input(
@@ -277,14 +279,15 @@ def _extract_script_version_score(txt):
 
 
 def _find_local_folder_fallback_script(script_filename):
-    """جستجوی پشتیبان صرفاً از فایل همگام‌شده کنار لانچر (بدون هیچ استفاده‌ای از Temp)."""
+    """جستجوی پشتیبان صرفاً از فایل sarkhati.py همگام‌شده کنار لانچر (بدون هیچ استفاده‌ای از Temp)."""
     base_dir = os.path.dirname(os.path.abspath(globals().get("__file__") or "launcher.py"))
-    sources = [
-        (os.path.join(base_dir, script_filename), f"فایل همگام‌شده پوشه محلی ({script_filename})"),
-        (os.path.join(base_dir, "sarkhati.py"), "فایل همگام‌شده پوشه محلی (sarkhati.py)"),
-    ]
+    cand_names = [script_filename]
+    if UNIFIED_SCRIPT_FILENAME not in cand_names:
+        cand_names.append(UNIFIED_SCRIPT_FILENAME)
+
     candidates = []
-    for cand_path, label in sources:
+    for cname in cand_names:
+        cand_path = os.path.join(base_dir, cname)
         if os.path.exists(cand_path):
             try:
                 mtime = os.path.getmtime(cand_path)
@@ -292,7 +295,7 @@ def _find_local_folder_fallback_script(script_filename):
                     txt = rf.read()
                 if len(txt) > 1000:
                     ver_score = _extract_script_version_score(txt)
-                    candidates.append((ver_score, mtime, txt, label))
+                    candidates.append((ver_score, mtime, txt, f"فایل همگام‌شده پوشه محلی ({cname})"))
             except Exception:
                 pass
     if candidates:
@@ -309,7 +312,7 @@ def _read_local_config_if_present(base_dir):
             with open(cfg_path, "r", encoding="utf-8-sig") as rf:
                 txt = rf.read().strip()
             if txt:
-                json.loads(txt)  # validate JSON
+                json.loads(txt)
                 return txt, mtime
         except Exception:
             pass
@@ -321,7 +324,7 @@ def main():
     _, script_filename, plat_label = detect_execution_platform()
     _cleanup_all_legacy_temp_caches()
 
-    print(f"[+] پلتفرم شناسایی‌شده: {plat_label} -> فایل هدف ابری: {script_filename}")
+    print(f"[+] پلتفرم شناسایی‌شده: {plat_label} -> فایل هدف ابری (تک‌نسخه‌ای): {script_filename}")
 
     os.environ["SARKHATI_TARGET_TIME_OVERRIDE"] = chosen_time if chosen_time else "None"
     os.environ["SARKHATI_EXEC_PLATFORM_LABEL"] = plat_label
@@ -377,21 +380,25 @@ def main():
         for th in t_list:
             th.join(timeout=4.5 if has_fallback else 6.0)
 
-        # تلاش مجدد اختصاصی برای فایل‌های حیاتی ml_model_state.json و sarkhati_config.json
-        for critical_name in ("ml_model_state.json", "sarkhati_config.json"):
-            if not cloud_results.get(critical_name):
-                cfid = (cloud_results.get("active_ids") or {}).get(critical_name)
+        # تلاش مجدد اختصاصی برای فایل اصلی و فایل‌های حیاتی
+        for key_name, fname in (
+            ("script", script_filename),
+            ("ml_model_state.json", "ml_model_state.json"),
+            ("sarkhati_config.json", "sarkhati_config.json"),
+        ):
+            if not cloud_results.get(key_name):
+                cfid = (cloud_results.get("active_ids") or {}).get(fname)
                 if not cfid:
                     ref_ids, ref_mtimes = gdrive_resolve_active_folder_files(acc_tok, folder_id, timeout_sec=3.0)
                     if ref_ids:
                         cloud_results["active_ids"] = ref_ids
                         cloud_results["active_mtimes"] = ref_mtimes
-                        cfid = ref_ids.get(critical_name)
+                        cfid = ref_ids.get(fname)
                 if cfid:
                     for _ in range(2):
                         ctxt = gdrive_download_file_by_id(acc_tok, cfid, timeout_sec=4.5)
                         if ctxt and len(ctxt.strip()) > 10:
-                            cloud_results[critical_name] = ctxt
+                            cloud_results[key_name] = ctxt
                             break
 
     loader_thread = threading.Thread(target=_parallel_cloud_loader, daemon=True)
